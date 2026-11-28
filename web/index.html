@@ -309,6 +309,16 @@ a.doc:hover{background:var(--line-soft)}
 .chat .srcs button i{font-style:normal;font-family:var(--f-mono);color:var(--line);font-weight:600;margin-right:5px}
 .chat .srcs button em{font-style:normal;color:var(--muted);margin-left:4px}
 .chat .srcs summary{cursor:pointer;color:var(--muted);font-size:12px}
+.chat .srcs .sh{font-size:11.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:6px 0 2px}
+.chat .srcs .sh small{text-transform:none;letter-spacing:0;font-weight:400}
+.chat .srcs details.ex>summary{list-style:none;font-size:12.5px;color:var(--ink);padding:3px 4px;border-radius:5px;line-height:1.35}
+.chat .srcs details.ex>summary::-webkit-details-marker{display:none}
+.chat .srcs details.ex>summary:hover{background:var(--line-soft)}
+.chat .srcs details.ex>summary i{font-style:normal;font-family:var(--f-mono);color:var(--line);font-weight:600;margin-right:5px}
+.chat .srcs details.ex>summary em{font-style:normal;color:var(--muted);margin-left:4px}
+.chat .srcs details.ex[open]>summary{background:var(--line-soft)}
+.chat .srcs .xq{margin:4px 0 2px 8px;padding:6px 9px;border-left:3px solid var(--line);background:var(--sheet);font-size:12.5px;line-height:1.5;color:var(--ink);max-height:220px;overflow:auto}
+.chat .srcs .op{margin:2px 0 6px 8px;color:var(--line)!important;font-weight:600}
 .chat .hint{color:var(--muted);font-size:13.5px}
 .chat .sugg{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .chat .sugg button{border:1px solid var(--rule);background:var(--sheet);color:var(--ink);border-radius:999px;padding:5px 11px;font-size:13px;cursor:pointer}
@@ -1016,7 +1026,7 @@ window.addEventListener("resize",()=>{if(state.sheet!=null&&!state.sel)fit();});
 /* ---- Hỏi đáp: POST /api/chat (worker tìm dữ liệu + mô hình trả lời), nguồn [n] bấm để mở ---- */
 const CHAT={hist:[],busy:false};
 const CHAT_SUGG=["Bơm 30-P-2001A bơm nước đi đâu?","Các nguyên nhân MFT lò hơi 10-B-8001?","Thông số tái sinh mixed bed?","30-PSV-37503 nằm ở bản vẽ nào?"];
-function chatIntro(){const m=$("chatMsgs");m.innerHTML=`<div class="msg a"><p>Xin chào! Bạn có thể hỏi về tag thiết bị, van, đường ống, bản vẽ P&ID, mô tả công nghệ, giáo trình cương vị hay tài liệu vendor. Câu trả lời kèm số nguồn — bấm để mở đúng tag, bản vẽ hoặc tài liệu.</p><p class="hint">Thông tin chỉ để tham khảo; thao tác vận hành làm theo quy trình hiện hành.</p><div class="sugg">${CHAT_SUGG.map(q=>`<button type="button">${esc(q)}</button>`).join("")}</div></div>`;
+function chatIntro(){const m=$("chatMsgs");m.innerHTML=`<div class="msg a"><p>Xin chào! Bạn có thể hỏi về tag thiết bị, van, đường ống, bản vẽ P&ID, mô tả công nghệ, giáo trình cương vị hay tài liệu vendor. Câu trả lời tổng hợp từ dữ liệu trích xuất, kèm số nguồn — bấm số để mở đúng tag, bản vẽ hoặc tài liệu; danh sách bên dưới hiện đoạn trích đã dùng.</p><p class="hint">Thông tin chỉ để tham khảo; thao tác vận hành làm theo quy trình hiện hành.</p><div class="sugg">${CHAT_SUGG.map(q=>`<button type="button">${esc(q)}</button>`).join("")}</div></div>`;
   m.querySelectorAll(".sugg button").forEach(b=>b.onclick=()=>chatAsk(b.textContent));}
 function chatMd(txt,srcs){
   const inl=s=>esc(s).replace(/\*\*(.+?)\*\*/g,"<b>$1</b>").replace(/\[(\d{1,2})\]/g,(m,n)=>srcs[n-1]?`<button type="button" class="cite" data-n="${n}">${n}</button>`:m);
@@ -1033,6 +1043,20 @@ function chatOpenRef(r){if(!r)return;
   if(r.type==="tech"){const v=findTag(r.t);const u=[...unitsOfKey(r.t)][0];if(u){selectUnit(u,"tech");USUB=TECH&&TECH.tags[r.t]?r.t:null;renderURead();}else if(v)openDocs(v,"tech");chatSmall();return;}
   if(r.type==="gt"){if(r.u){selectUnit(r.u,"gt");chatSmall();}return;}
   if(r.type==="doc"){const l=docLinks({p:r.p});if(l)window.open(l.view,"_blank","noopener");else toast("Chưa có đường dẫn OneDrive.");}}
+function chatOpenLab(s){const r=s.ref||{};return r.type==="tag"?"Xem trên bản vẽ":r.type==="sheet"?"Mở bản vẽ":r.type==="doc"?(s.kind==="gt"?"Mở mục giáo trình":"Mở tài liệu"):r.type==="gt"?"Mở giáo trình":"Mở trang công nghệ";}
+/* nguồn đã trích dẫn: đoạn trích (bấm để xem) + nút mở; tài liệu/bản vẽ kèm theo; các kết quả khác thu gọn */
+function chatSrcs(ans,srcs){if(!srcs.length)return"";
+  const used=new Set([...ans.matchAll(/\[(\d{1,2})\]/g)].map(m=>+m[1]));
+  const cited=srcs.filter(s=>used.has(s.n)),rest=srcs.filter(s=>!used.has(s.n));
+  const files=rest.filter(s=>s.ref&&(s.ref.type==="doc"||s.ref.type==="sheet")).slice(0,8),other=rest.filter(s=>!files.includes(s));
+  const head=s=>`<i>${s.n}</i>${esc(s.label)}<em>· ${KLAB[s.kind]||s.kind}</em>`;
+  const ex=s=>`<details class="ex"><summary>${head(s)}</summary><div class="xq">${esc(s.x||"").replace(/\n/g,"<br>")}</div><button type="button" class="op" data-n="${s.n}">${chatOpenLab(s)} ›</button></details>`;
+  const btn=s=>`<button type="button" data-n="${s.n}">${head(s)}</button>`;
+  let h="";
+  if(cited.length)h+=`<div class="sh">Tài liệu trích xuất (${cited.length}) <small>bấm để xem đoạn trích</small></div>${cited.map(ex).join("")}`;
+  if(files.length)h+=`<div class="sh">Tài liệu kèm theo</div>${files.map(btn).join("")}`;
+  if(other.length)h+=`<details><summary>${cited.length?"Kết quả liên quan khác":"Kết quả tìm được"} (${other.length})</summary>${other.map(ex).join("")}</details>`;
+  return `<div class="srcs">${h}</div>`;}
 function chatSmall(){if(matchMedia("(max-width:600px)").matches)$("chat").hidden=true,$("chatFab").hidden=false;}
 function chatAdd(role,html){const d=document.createElement("div");d.className="msg "+role;d.innerHTML=html;$("chatMsgs").appendChild(d);$("chatMsgs").scrollTop=$("chatMsgs").scrollHeight;return d;}
 async function chatAsk(q){q=(q||"").trim();if(!q||CHAT.busy)return;CHAT.busy=true;$("chatSend").disabled=true;$("chatQ").value="";
@@ -1040,11 +1064,8 @@ async function chatAsk(q){q=(q||"").trim();if(!q||CHAT.busy)return;CHAT.busy=tru
   try{const r=await fetch("/api/chat",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({q,history:CHAT.hist.slice(-6)})});
     const j=await r.json().catch(()=>({error:"Máy chủ trả lời không hợp lệ."}));
     if(!r.ok||j.error){wait.innerHTML=`<p>${esc(j.error||("Lỗi "+r.status))}</p>`;}
-    else{const srcs=j.sources||[];const used=new Set([...j.answer.matchAll(/\[(\d{1,2})\]/g)].map(m=>+m[1]));
-      const list=srcs.filter(s=>used.has(s.n)),rest=srcs.filter(s=>!used.has(s.n));
-      const btn=s=>`<button type="button" data-n="${s.n}"><i>${s.n}</i>${esc(s.label)}<em>· ${KLAB[s.kind]||s.kind}</em></button>`;
-      wait.innerHTML=chatMd(j.answer,srcs)+(srcs.length?`<div class="srcs">${list.map(btn).join("")}${rest.length?`<details><summary>${list.length?"Kết quả liên quan khác":"Kết quả tìm được"} (${rest.length})</summary>${rest.map(btn).join("")}</details>`:""}</div>`:"");
-      wait.querySelectorAll("[data-n]").forEach(b=>b.onclick=()=>chatOpenRef((srcs[b.dataset.n-1]||{}).ref));
+    else{const srcs=j.sources||[];wait.innerHTML=chatMd(j.answer,srcs)+chatSrcs(j.answer,srcs);
+      wait.querySelectorAll("[data-n]").forEach(b=>b.onclick=e=>{e.preventDefault();chatOpenRef((srcs[b.dataset.n-1]||{}).ref);});
       CHAT.hist.push({role:"user",content:q},{role:"assistant",content:j.answer});}
   }catch(e){wait.innerHTML="<p>Không kết nối được máy chủ. Kiểm tra mạng rồi thử lại.</p>";}
   CHAT.busy=false;$("chatSend").disabled=false;$("chatMsgs").scrollTop=$("chatMsgs").scrollHeight;$("chatQ").focus();}

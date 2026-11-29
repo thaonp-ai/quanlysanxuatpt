@@ -138,7 +138,7 @@ async function loadCorpus(env, origin) {
       if (g.q && g.q.length) add("gt", `${g.no} – Câu hỏi ôn tập`, `${head}, câu hỏi ôn tập`, [g.q.join("\n")], { type: "gt", u: u0, p: g.f }, []);
     }
   }
-  const docsOf = new Map();
+  const docsOf = new Map(), docIdxOf = new Map();
   if (V) {
     const byDoc = new Map();
     for (const [tag, ids] of Object.entries(V.tags || {})) for (const i of ids) (byDoc.get(i) || byDoc.set(i, []).get(i)).push(tag);
@@ -147,7 +147,7 @@ async function loadCorpus(env, origin) {
       const h = `Tài liệu vendor "${d.t}"${d.no ? ` (số ${d.no})` : ""}, nhóm ${d.g || ""}${d.src ? `, nguồn ${d.src}` : ""}. Thiết bị: ${tags.slice(0, 12).join(", ")}.`;
       return add("doc", d.t, h, [h + ` File: ${d.p}`], { type: "doc", p: d.p }, tags.slice(0, 20));
     });
-    for (const [tag, ids] of Object.entries(V.tags || {})) docsOf.set(nk(tag), ids.map((i) => docItems[i]));
+    for (const [tag, ids] of Object.entries(V.tags || {})) { docsOf.set(nk(tag), ids.map((i) => docItems[i])); docIdxOf.set(nk(tag), ids); }
   }
   // chỉ mục từ khóa theo đoạn
   const df = new Map();
@@ -160,7 +160,7 @@ async function loadCorpus(env, origin) {
       for (const w of p.tk) df.set(w, (df.get(w) || 0) + 1);
     }
   }
-  CORPUS = { items, df, N: NP, updated: D.updated, byKey, children, techItem, docsOf, sheetItem };
+  CORPUS = { items, df, N: NP, updated: D.updated, byKey, children, techItem, docsOf, docIdxOf, sheetItem, vdocs: V ? V.docs : null, sheets: D.sheets };
   return CORPUS;
 }
 
@@ -284,14 +284,134 @@ function excerpt(h, qt, max) {
   return txt || it.ps[0].t.slice(0, max);
 }
 
+/* ---- Toàn văn tài liệu (web/data/ft, dựng bằng tools/fulltext/build_ft.py) ---- */
+let FT = null;
+const FTI = new Map(), FTC = new Map();
+function fnv(s) {
+  let h = 0x811c9dc5;
+  for (const b of new TextEncoder().encode(s)) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  return h;
+}
+async function ftMeta(env, origin, C) {
+  if (FT !== null) return FT;
+  try {
+    FT = await getJSON(env, origin, "/data/ft/files.json");
+    FT.dln = FT.dl.map((x) => parseInt(x, 36));
+    FT.docFile = new Map(); // chỉ số doc vendor → [file]
+    FT.f.forEach((f, i) => f.dm.forEach(([, d]) => (FT.docFile.get(d) || FT.docFile.set(d, []).get(d)).push(i)));
+    FT.sheetFile = new Map(FT.f.map((f, i) => [f.sh, i]).filter((x) => x[0]));
+  } catch { FT = false; }
+  return FT;
+}
+async function ftShard(env, origin, k) {
+  if (!FTI.has(k)) FTI.set(k, getJSON(env, origin, `/data/ft/i/${k.toString(16).padStart(2, "0")}.json`).catch(() => ({})));
+  return FTI.get(k);
+}
+async function ftChunks(env, origin, k) {
+  if (!FTC.has(k)) FTC.set(k, getJSON(env, origin, `/data/ft/c/${k}.json`).catch(() => []));
+  return FTC.get(k);
+}
+// trang trong file → tài liệu vendor chứa trang đó
+function ftDoc(C, f, pg) {
+  let best = null;
+  for (const [a, d] of f.dm) if (a <= pg && (!best || a >= best[0])) best = [a, d];
+  if (!best || !C.vdocs) return { t: f.t, p: f.p, pg };
+  const d = C.vdocs[best[1]];
+  return d.bp ? { t: d.t, p: d.p, pg: pg - best[0] + 1, no: d.no, bp: d.bp, bpg: pg } : { t: d.t, p: d.p, pg, no: d.no };
+}
+async function ftSearch(env, origin, C, text, tagq, tagHits, k = 10) {
+  const F = await ftMeta(env, origin, C);
+  if (!F) return [];
+  const terms = [...new Set(words(text).filter((w) => !STOP.has(w) && w.length <= 24))].slice(0, 40);
+  if (!terms.length) return [];
+  const shards = await Promise.all(terms.map((t) => ftShard(env, origin, fnv(t) % F.NS)));
+  // file gắn với tag được hỏi (tài liệu vendor của tag, bản vẽ có tag) được ưu tiên
+  const boost = new Map();
+  for (const t of tagq) for (const kk of keyChain(t)) {
+    const ds = C.docIdxOf.get(kk);
+    if (ds) { ds.forEach((d) => (F.docFile.get(d) || []).forEach((fi) => boost.set(fi, 2))); break; }
+  }
+  for (const it of tagHits) for (const s of it.sheets || []) { const fi = F.sheetFile.get(s.dwg); if (fi != null) boost.set(fi, 1.5); }
+  const sc = new Map(), hit = new Map();
+  const k1 = 1.2, b = 0.6;
+  terms.forEach((t, i) => {
+    const post = shards[i][t];
+    if (!post) return;
+    const ps = post.split(",");
+    const idf = Math.log(1 + (F.N - ps.length + 0.5) / (ps.length + 0.5)) * (/^\d+$/.test(t) ? 0.7 : 1);
+    for (const e of ps) {
+      const [id36, tf36] = e.split(".");
+      const id = parseInt(id36, 36), tf = +tf36;
+      const dl = F.dln[id] || F.avgdl;
+      sc.set(id, (sc.get(id) || 0) + idf * (tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * dl) / F.avgdl)));
+      hit.set(id, (hit.get(id) || 0) + 1);
+    }
+  });
+  const cand = [...sc.entries()].map(([id, s]) => [id, s * (0.4 + hit.get(id) / terms.length)]).sort((a, c) => c[1] - a[1]).slice(0, 60);
+  if (!cand.length) return [];
+  const rows = await Promise.all([...new Set(cand.map(([id]) => Math.floor(id / F.CH)))].map(async (sh) => [sh, await ftChunks(env, origin, sh)]));
+  const store = new Map(rows);
+  const out = [], perFile = {};
+  const scored = cand.map(([id, s]) => {
+    const r = (store.get(Math.floor(id / F.CH)) || [])[id % F.CH];
+    if (!r) return null;
+    return { id, s: s * (boost.get(r[0]) || (boost.size ? 0.5 : 1)), fi: r[0], pg: r[1], t: r[2] };
+  }).filter(Boolean).sort((a, c) => c.s - a.s);
+  const top = scored.length ? scored[0].s : 0;
+  for (const h of scored) {
+    if (h.s < top * 0.4 || (perFile[h.fi] || 0) >= 3) continue;
+    perFile[h.fi] = (perFile[h.fi] || 0) + 1;
+    out.push(h);
+    if (out.length >= k) break;
+  }
+  return out.map((h) => {
+    const f = F.f[h.fi];
+    const img = F.img[`${h.fi}/${h.pg}`] ? `/data/ft/img/${h.fi}/${h.pg}.jpg` : null;
+    if (f.sh) return { kind: "sheet", title: `Bản vẽ ${f.t} (chữ đọc trên bản vẽ)`, ref: { type: "sheet", dwg: f.sh }, text: h.t, s: h.s };
+    const d = ftDoc(C, f, h.pg);
+    const title = `${d.t}${d.no ? ` (${d.no})` : ""} – trang ${d.pg}${d.bp ? ` (sách gốc ${d.bp.split("/").pop()} tr. ${d.bpg})` : ""}`;
+    return { kind: "page", title, ref: { type: "doc", p: d.p }, text: h.t, s: h.s, img };
+  });
+}
+// đoạn chữ dày từ khóa nhất (OCR dài) — tối đa max ký tự
+function window_(t, terms, max) {
+  if (t.length <= max) return t;
+  const lw = fold(t);
+  let best = 0, bi = 0;
+  for (let i = 0; i < lw.length; i += 200) {
+    const seg = lw.slice(i, i + max);
+    const s = terms.reduce((a, w) => a + (seg.includes(w) ? 1 : 0), 0);
+    if (s > best) { best = s; bi = i; }
+  }
+  return (bi ? "…" : "") + t.slice(bi, bi + max) + (bi + max < t.length ? "…" : "");
+}
+// ảnh → base64 cho Claude
+async function imgB64(env, origin, path) {
+  const r = await env.ASSETS.fetch(new Request(origin + path));
+  if (!r.ok) return null;
+  const u = new Uint8Array(await r.arrayBuffer());
+  let s = "";
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return { type: "image", source: { type: "base64", media_type: path.endsWith(".png") ? "image/png" : "image/jpeg", data: btoa(s) } };
+}
+// ô cắt 3×3 của bản vẽ chứa vị trí đầu tiên của tag
+function tagTile(C, it) {
+  const o = it.tag && it.tag.o && it.tag.o.find((x) => !x[5]);
+  const s = o && C.sheets[o[0]];
+  if (!s) return null;
+  const r = Math.min(2, Math.floor((o[2] + o[4] / 2) * 3)), c = Math.min(2, Math.floor((o[1] + o[3] / 2) * 3));
+  return `/data/ft/tile/${s.id}/${r}${c}.png`;
+}
+
 const SYSTEM = `Bạn là trợ lý tra cứu kỹ thuật của Xưởng Phụ Trợ, Nhà máy Đạm Phú Mỹ. Người hỏi là kỹ sư/vận hành viên.
-Bạn được cung cấp các ĐOẠN TRÍCH đã được trích xuất từ dữ liệu của web (danh mục tag/bản vẽ P&ID, mô tả công nghệ, giáo trình cương vị, danh mục tài liệu vendor). Cách trả lời:
+Bạn được cung cấp các ĐOẠN TRÍCH đã được trích xuất từ dữ liệu của web: danh mục tag/bản vẽ P&ID, mô tả công nghệ, giáo trình cương vị, danh mục tài liệu vendor, và NỘI DUNG CÁC TRANG TÀI LIỆU VENDOR / BẢN VẼ (chữ đọc bằng OCR từ bản scan), có thể kèm ẢNH bản vẽ. Cách trả lời:
 1. Câu đầu tiên trả lời thẳng vào câu hỏi (ví dụ: tag nằm ở bản vẽ nào, bơm đẩy đi đâu, giá trị thông số là bao nhiêu).
 2. Sau đó bổ sung chi tiết, tổng hợp từ TẤT CẢ đoạn trích có liên quan — không bỏ sót số liệu, điều kiện, liên động, thứ tự bước nếu câu hỏi cần. Bỏ qua đoạn trích không liên quan trực tiếp tới câu hỏi; không kể lan man về thiết bị khác.
 3. Mỗi ý ghi nguồn bằng số trong ngoặc vuông ngay sau ý, ví dụ [2] hoặc [1][4]; chỉ dùng số có trong danh sách. Không liệt kê lại danh sách nguồn ở cuối (giao diện tự hiển thị tài liệu kèm theo).
 4. Chỉ dùng thông tin trong đoạn trích. Không bịa số liệu. Nếu đoạn trích không đủ để trả lời, nói rõ phần nào chưa có trong dữ liệu và gợi ý tài liệu nên mở (theo số nguồn) hoặc cách hỏi khác.
 5. Viết tiếng Việt, ngắn gọn, dùng gạch đầu dòng "- " khi liệt kê, in đậm **…** tag hoặc giá trị chính. Viết đúng tên tag như trong đoạn trích.
-6. Với câu hỏi về thao tác vận hành, nhắc ngắn gọn ở cuối: làm theo quy trình vận hành hiện hành.`;
+6. Chữ OCR trên bản vẽ có thể đọc sai ký hiệu: Ø (đường kính) thường thành $, @, ¢, 9 hoặc 0 đứng trước số; O↔0, l↔1, S↔5. Khi có ảnh bản vẽ, đọc kỹ ảnh để xác nhận kích thước, cao độ (+30000 = EL. 30.000 mm), độ dày (THK), ghi chú; nói rõ giá trị đọc từ bản vẽ nào, trang nào. Bản vẽ ghi đơn vị mm trừ khi ghi khác. Nếu ảnh/OCR không đủ rõ, nói mức độ chắc chắn và đề nghị mở bản vẽ gốc.
+7. Với câu hỏi về thao tác vận hành, nhắc ngắn gọn ở cuối: làm theo quy trình vận hành hiện hành.`;
 
 const PLAN = `Bạn phân tích câu hỏi tra cứu kỹ thuật (nhà máy đạm, xưởng phụ trợ: nước thô, khử khoáng, nước làm mát, lò hơi, tuabin khí, khí nén, nitơ, NH3, đuốc, xử lý nước thải).
 Trả về DUY NHẤT một JSON: {"q": "câu hỏi viết lại đầy đủ, tự chứa (thay đại từ/ý lược bằng tag hoặc thiết bị nói ở các lượt trước)", "tags": ["tên tag nhắc tới, ví dụ 30-P-2001A"], "kw": ["5–12 từ khóa tìm kiếm: từ tiếng Việt quan trọng, từ đồng nghĩa và thuật ngữ tiếng Anh tương ứng"]}`;
@@ -309,7 +429,8 @@ async function callLLM(env, system, msgs, maxTok, small) {
     return { text: (j.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n"), engine: "claude" };
   }
   if (env.AI) {
-    const r = await env.AI.run(env.CHAT_AI_MODEL || AI_MODEL, { messages: [{ role: "system", content: system }, ...msgs], max_tokens: maxTok });
+    const m2 = msgs.map((m) => ({ role: m.role, content: typeof m.content === "string" ? m.content : m.content.filter((c) => c.type === "text").map((c) => c.text).join("\n") }));
+    const r = await env.AI.run(env.CHAT_AI_MODEL || AI_MODEL, { messages: [{ role: "system", content: system }, ...m2], max_tokens: maxTok });
     return { text: r.response || "", engine: "workers-ai" };
   }
   return null;
@@ -356,23 +477,58 @@ export async function handleChat(req, env, me, url) {
     if (!tagq.length) tagq = tq2;
   }
   expand(C, res, tagq, q + " " + q2);
-  const hits = pick(res, 30);
+  const tagHits = tagq.map((t) => C.byKey.get(t) || keyChain(t).map((k) => C.byKey.get(k)).find(Boolean)).filter(Boolean);
+  const [hits, fth] = await Promise.all([
+    Promise.resolve(pick(res, 26)),
+    ftSearch(env, url.origin, C, `${q} ${q2 !== q ? q2 : ""} ${kw}`, tagq, tagHits, env.ANTHROPIC_API_KEY ? 10 : 6),
+  ]);
   const qt = [...new Set(toks(q2 + " " + kw))];
-  const budget0 = env.ANTHROPIC_API_KEY ? 32000 : 15000;
-  let budget = budget0;
-  const ctx = [], sources = [];
-  for (const [i, h] of hits.entries()) {
-    const x = excerpt(h, qt, h.it.kind === "tech" || h.it.kind === "gt" ? 2400 : 900);
-    const s = `[${i + 1}] (${h.it.kind}) ${h.it.title}\n${h.it.head !== x ? h.it.head + "\n" : ""}${x}`;
+  const terms = [...new Set(words(`${q2} ${kw}`).filter((w) => !STOP.has(w)))];
+  const items = [];
+  // dữ liệu khớp đúng tag (tối đa 6) → trang tài liệu/bản vẽ đọc được (toàn văn) → phần còn lại
+  const lead = hits.filter((h) => h.hit).slice(0, 6);
+  if (!lead.length) lead.push(...hits.slice(0, 2));
+  lead.forEach((h) => items.push({ h }));
+  fth.forEach((f) => items.push({ f }));
+  hits.filter((h) => !lead.includes(h)).forEach((h) => items.push({ h }));
+  const useImg = !!env.ANTHROPIC_API_KEY;
+  let budget = env.ANTHROPIC_API_KEY ? 40000 : 15000;
+  const ctx = [], sources = [], imgs = [];
+  for (const x of items) {
+    const n = sources.length + 1;
+    let src, s;
+    if (x.h) {
+      const h = x.h;
+      const t = excerpt(h, qt, h.it.kind === "tech" || h.it.kind === "gt" ? 2400 : 900);
+      s = `[${n}] (${h.it.kind}) ${h.it.title}\n${h.it.head !== t ? h.it.head + "\n" : ""}${t}`;
+      src = { n, label: h.it.title, kind: h.it.kind, ref: h.it.ref, x: t.slice(0, 1500) };
+      if (h.it.kind === "tag" && h.it.tag && tagHits.includes(h.it)) {
+        const tile = tagTile(C, h.it);
+        if (tile) { src.img = tile; if (useImg && imgs.length < 4) imgs.push([n, tile, `vùng bản vẽ P&ID quanh tag ${h.it.tag.t}`]); }
+      }
+    } else {
+      const f = x.f;
+      let t = window_(f.text, terms, f.img ? 1800 : 2200);
+      if (f.img || f.kind === "sheet") t = t.replace(/\n+/g, " · "); // chữ OCR bản vẽ: gộp thành một dòng
+      s = `[${n}] (${f.kind === "page" ? "trang tài liệu" : "chữ trên bản vẽ"}) ${f.title}\n${t}`;
+      src = { n, label: f.title, kind: f.kind, ref: f.ref, x: t.slice(0, 1500), img: f.img || undefined };
+      if (f.img && useImg && imgs.length < 4) imgs.push([n, f.img, `ảnh bản vẽ ${f.title}`]);
+    }
     if (budget - s.length < 0 && ctx.length >= 6) break;
     budget -= s.length;
     ctx.push(s);
-    sources.push({ n: i + 1, label: h.it.title, kind: h.it.kind, ref: h.it.ref, x: x.slice(0, 1200) });
+    sources.push(src);
   }
   const prompt = `ĐOẠN TRÍCH (dữ liệu web cập nhật ${C.updated}):\n\n${ctx.join("\n\n") || "(không tìm thấy đoạn nào khớp)"}\n\n` +
+    (imgs.length ? `ẢNH KÈM THEO: ${imgs.map(([n, , d]) => `ảnh của nguồn [${n}] – ${d}`).join("; ")}.\n\n` : "") +
     `CÂU HỎI: ${q}${q2 !== q ? `\n(hiểu là: ${q2})` : ""}`;
+  let content = prompt;
+  if (imgs.length) {
+    const blocks = (await Promise.all(imgs.map(([n, p]) => imgB64(env, url.origin, p).catch(() => null)))).map((b, i) => b && [b, imgs[i]]).filter(Boolean);
+    if (blocks.length) content = [...blocks.flatMap(([b, [n, , d]]) => [{ type: "text", text: `Ảnh nguồn [${n}] – ${d}:` }, b]), { type: "text", text: prompt }];
+  }
   let ans = null, err = null;
-  try { ans = await callLLM(env, SYSTEM, [...hist, { role: "user", content: prompt }], 1800); } catch (e) { err = String(e.message || e); }
+  try { ans = await callLLM(env, SYSTEM, [...hist, { role: "user", content }], 2000); } catch (e) { err = String(e.message || e); }
   if (!ans || !ans.text.trim()) {
     const text = sources.length
       ? (err ? `Không gọi được mô hình trả lời (${err}). ` : "Chưa bật mô hình trả lời, ") + "đây là các đoạn trích tìm được trong dữ liệu:\n" +

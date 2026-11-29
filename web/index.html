@@ -318,6 +318,8 @@ a.doc:hover{background:var(--line-soft)}
 .chat .srcs details.ex>summary em{font-style:normal;color:var(--muted);margin-left:4px}
 .chat .srcs details.ex[open]>summary{background:var(--line-soft)}
 .chat .srcs .xq{margin:4px 0 2px 8px;padding:6px 9px;border-left:3px solid var(--line);background:var(--sheet);font-size:12.5px;line-height:1.5;color:var(--ink);max-height:220px;overflow:auto}
+.chat .srcs .xi{display:block;margin:4px 0 2px 8px;border:1px solid var(--rule);border-radius:6px;overflow:hidden;background:#fff}
+.chat .srcs .xi img{display:block;width:100%;max-height:260px;object-fit:contain}
 .chat .srcs .op{margin:2px 0 6px 8px;color:var(--line)!important;font-weight:600}
 .chat .hint{color:var(--muted);font-size:13.5px}
 .chat .sugg{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
@@ -1035,7 +1037,7 @@ function chatMd(txt,srcs){
     if(li){if(!ul){ul=[];out.push(ul);}ul.push(li[1]);}
     else{ul=null;if(t)out.push(t.replace(/^#+\s*/,""));}});
   return out.map(x=>Array.isArray(x)?`<ul>${x.map(i=>`<li>${inl(i)}</li>`).join("")}</ul>`:`<p>${inl(x)}</p>`).join("");}
-const KLAB={tag:"tag",sheet:"bản vẽ",unit:"Unit",tech:"công nghệ",gt:"giáo trình",doc:"tài liệu"};
+const KLAB={tag:"tag",sheet:"bản vẽ",unit:"Unit",tech:"công nghệ",gt:"giáo trình",doc:"tài liệu",page:"trang tài liệu"};
 function chatOpenRef(r){if(!r)return;
   if(r.type==="tag"){const v=findTag(r.t);if(!v){toast("Tag này đang bị ẩn hoặc đã đổi tên.");return;}showDraw();state.sel=v;openTag(v);render();chatSmall();return;}
   if(r.type==="sheet"){const i=DB.sheets.findIndex(s=>s.dwg===r.dwg);if(i<0)return;showDraw();state.sel=null;openSheetAll(i);render();chatSmall();return;}
@@ -1049,12 +1051,12 @@ function chatSrcs(ans,srcs){if(!srcs.length)return"";
   const used=new Set([...ans.matchAll(/\[(\d{1,2})\]/g)].map(m=>+m[1]));
   const cited=srcs.filter(s=>used.has(s.n)),rest=srcs.filter(s=>!used.has(s.n));
   const files=rest.filter(s=>s.ref&&(s.ref.type==="doc"||s.ref.type==="sheet")).slice(0,8),other=rest.filter(s=>!files.includes(s));
-  const head=s=>`<i>${s.n}</i>${esc(s.label)}<em>· ${KLAB[s.kind]||s.kind}</em>`;
-  const ex=s=>`<details class="ex"><summary>${head(s)}</summary><div class="xq">${esc(s.x||"").replace(/\n/g,"<br>")}</div><button type="button" class="op" data-n="${s.n}">${chatOpenLab(s)} ›</button></details>`;
+  const head=s=>`<i>${s.n}</i>${esc(s.label)}<em>· ${KLAB[s.kind]||s.kind}${s.img?" · có ảnh bản vẽ":""}</em>`;
+  const ex=s=>`<details class="ex"><summary>${head(s)}</summary>${s.img?`<a class="xi" href="${esc(s.img)}" target="_blank" rel="noopener" title="Mở ảnh lớn"><img src="${esc(s.img)}" alt="" loading="lazy"></a>`:""}<div class="xq">${esc(s.x||"").replace(/\n/g,"<br>")}</div><button type="button" class="op" data-n="${s.n}">${chatOpenLab(s)} ›</button></details>`;
   const btn=s=>`<button type="button" data-n="${s.n}">${head(s)}</button>`;
   let h="";
   if(cited.length)h+=`<div class="sh">Tài liệu trích xuất (${cited.length}) <small>bấm để xem đoạn trích</small></div>${cited.map(ex).join("")}`;
-  if(files.length)h+=`<div class="sh">Tài liệu kèm theo</div>${files.map(btn).join("")}`;
+  if(files.length)h+=`<div class="sh">Tài liệu kèm theo</div>${files.map(s=>s.kind==="page"?ex(s):btn(s)).join("")}`;
   if(other.length)h+=`<details><summary>${cited.length?"Kết quả liên quan khác":"Kết quả tìm được"} (${other.length})</summary>${other.map(ex).join("")}</details>`;
   return `<div class="srcs">${h}</div>`;}
 function chatSmall(){if(matchMedia("(max-width:600px)").matches)$("chat").hidden=true,$("chatFab").hidden=false;}

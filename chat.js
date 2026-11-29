@@ -148,6 +148,8 @@ async function loadCorpus(env, origin) {
       return add("doc", d.t, h, [h + ` File: ${d.p}`], { type: "doc", p: d.p }, tags.slice(0, 20));
     });
     for (const [tag, ids] of Object.entries(V.tags || {})) { docsOf.set(nk(tag), ids.map((i) => docItems[i])); docIdxOf.set(nk(tag), ids); }
+    docItems.forEach((it, i) => { it.ntag = (byDoc.get(i) || []).length; });
+    var docTagN = V.docs.map((_, i) => (byDoc.get(i) || []).length);
   }
   // chỉ mục từ khóa theo đoạn
   const df = new Map();
@@ -160,7 +162,7 @@ async function loadCorpus(env, origin) {
       for (const w of p.tk) df.set(w, (df.get(w) || 0) + 1);
     }
   }
-  CORPUS = { items, df, N: NP, updated: D.updated, byKey, children, techItem, docsOf, docIdxOf, sheetItem, vdocs: V ? V.docs : null, sheets: D.sheets };
+  CORPUS = { docTagN: typeof docTagN !== "undefined" ? docTagN : [], items, df, N: NP, updated: D.updated, byKey, children, techItem, docsOf, docIdxOf, sheetItem, vdocs: V ? V.docs : null, sheets: D.sheets };
   return CORPUS;
 }
 
@@ -240,7 +242,20 @@ function expand(C, res, tagq, q = "") {
     if (it && it.pk) for (const k of keyChain(it.pk)) { const ti = C.techItem.get(k); if (ti) { bump(ti, 30); break; } }
     for (const k of keyChain(base)) {
       const ds = C.docsOf.get(k);
-      if (ds) { ds.slice(0, 8).forEach((d, i) => bump(d, 20 - i)); break; }
+      if (ds) {
+        // tài liệu riêng của thiết bị và khớp từ khóa câu hỏi lên trước tài liệu chung (gắn cho nhiều thiết bị)
+        const qt = new Set(toks(q));
+        const rank = (d) => (d.ntag <= 3 ? 3 : 0) + [...toks(d.head)].filter((w) => qt.has(w)).length;
+        const sorted = ds.map((d, i) => [d, rank(d) - i * 0.01]).sort((a, b) => b[1] - a[1]).map((x) => x[0]);
+        sorted.slice(0, 8).forEach((d, i) => bump(d, 36 - 3 * i));
+        if (ds.length > 3) {
+          const by = {};
+          for (const d of ds) (by[d.head.match(/nhóm ([^,.]*)/)?.[1] || "Khác"] ||= []).push(d.title);
+          synth.push({ kind: "doc", title: `Danh mục tài liệu vendor của ${it ? it.tag.t : t} (${ds.length})`, keys: [base], ref: { type: "tag", t: it ? it.tag.t : t },
+            head: "Danh mục tài liệu vendor theo nhóm", ps: [{ t: Object.entries(by).map(([g, l]) => `${g}: ${l.join("; ")}`).join(". ") }], s: 30 });
+        }
+        break;
+      }
     }
     const ch = C.children.get(base) || [];
     if (ch.length) {
@@ -329,7 +344,7 @@ async function ftSearch(env, origin, C, text, tagq, tagHits, k = 10) {
   const boost = new Map();
   for (const t of tagq) for (const kk of keyChain(t)) {
     const ds = C.docIdxOf.get(kk);
-    if (ds) { ds.forEach((d) => (F.docFile.get(d) || []).forEach((fi) => boost.set(fi, 2))); break; }
+    if (ds) { ds.forEach((d) => (F.docFile.get(d) || []).forEach((fi) => boost.set(fi, Math.max(boost.get(fi) || 0, (C.docTagN[d] || 1) <= 3 ? 2 : 1.1)))); break; }
   }
   for (const it of tagHits) for (const s of it.sheets || []) { const fi = F.sheetFile.get(s.dwg); if (fi != null) boost.set(fi, 1.5); }
   const needles = [...new Set(tagq.flatMap((t) => {

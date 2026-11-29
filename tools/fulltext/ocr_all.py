@@ -15,6 +15,13 @@ def sizes(p):
     o = subprocess.run(["pdfinfo", "-f", "1", "-l", "3000", p], capture_output=True, text=True).stdout
     return [tuple(map(float, m)) for m in re.findall(r"Page\s+\d+ size:\s+([\d.]+) x ([\d.]+)", o)]
 def job(a):
+    try:
+        return job_(a)
+    except Exception:
+        p, i = a[0], a[1]; d = f"{OUT}/txt/{pid(p)}"; os.makedirs(d, exist_ok=True)
+        open(f"{d}/{i}.txt", "w").write("")  # trang lỗi/quá lâu: ghi rỗng để bỏ qua
+        return 1
+def job_(a):
     p, i, w, h, txt, lang = a
     d = f"{OUT}/txt/{pid(p)}"; f = f"{d}/{i}.txt"
     if os.path.exists(f): return 0
@@ -30,7 +37,7 @@ def job(a):
             if ims:
                 im = f"{td}/{ims[0]}"
                 if len(t.strip()) < 40:
-                    r = subprocess.run(["tesseract", im, "-", "-l", lang, "--psm", "11" if big else "3"], capture_output=True, text=True, timeout=600)
+                    r = subprocess.run(["tesseract", im, "-", "-l", lang, "--psm", "11" if big else "3"], capture_output=True, text=True, timeout=180)
                     t = r.stdout
                 if big:
                     os.makedirs(f"{OUT}/img/{pid(p)}", exist_ok=True)

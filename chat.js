@@ -352,7 +352,7 @@ async function ftSearch(env, origin, C, text, tagq, tagHits, k = 10) {
       hit.set(id, (hit.get(id) || 0) + 1);
     }
   });
-  const cand = [...sc.entries()].map(([id, s]) => [id, s * (0.4 + hit.get(id) / terms.length)]).sort((a, c) => c[1] - a[1]).slice(0, 60);
+  const cand = [...sc.entries()].map(([id, s]) => [id, s * (0.4 + hit.get(id) / terms.length)]).sort((a, c) => c[1] - a[1]).slice(0, 150);
   if (!cand.length) return [];
   const rows = await Promise.all([...new Set(cand.map(([id]) => Math.floor(id / F.CH)))].map(async (sh) => [sh, await ftChunks(env, origin, sh)]));
   const store = new Map(rows);
@@ -366,13 +366,16 @@ async function ftSearch(env, origin, C, text, tagq, tagHits, k = 10) {
       const z = fold(r[2] + " " + (F.f[r[0]].t || "")).replace(/[^a-z0-9]/g, "");
       if (!needles.some((n) => z.includes(n))) return null;
     }
-    return { id, s: s * (bf || (boost.size ? 0.5 : 1)), fi: r[0], pg: r[1], t: r[2] };
+    // tên tài liệu (bản vẽ tách) chứa từ khóa → ưu tiên, ví dụ "Main Stack Assembly" khi hỏi ống khói/stack
+    const f0 = F.f[r[0]], dt = f0.sh ? "" : ftDoc(C, f0, r[1]).t || "";
+    const tw = new Set(words(dt)), tm = terms.filter((t) => tw.has(t)).length;
+    return { id, s: s * (bf || (boost.size ? 0.5 : 1)) * (1 + 0.5 * Math.min(tm, 2)), fi: r[0], pg: r[1], t: r[2] };
   }).filter(Boolean).sort((a, c) => c.s - a.s);
   const top = scored.length ? scored[0].s : 0;
   for (const h of scored) {
     // ≤3 trang mỗi tài liệu (sách gộp tính theo tài liệu tách), ≤6 trang mỗi file
     const dk = h.fi + ":" + (F.f[h.fi].sh ? "" : ftDoc(C, F.f[h.fi], h.pg).p);
-    if (h.s < top * 0.4 || (perFile[dk] || 0) >= 3 || (perFile[h.fi] || 0) >= 6) continue;
+    if (h.s < top * (F.img[`${h.fi}/${h.pg}`] ? 0.25 : 0.4) || (perFile[dk] || 0) >= 3 || (perFile[h.fi] || 0) >= 6) continue;
     perFile[dk] = (perFile[dk] || 0) + 1;
     perFile[h.fi] = (perFile[h.fi] || 0) + 1;
     out.push(h);

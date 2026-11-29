@@ -48,6 +48,7 @@ def job_(a):
 if __name__ == "__main__":
     jobs = []
     for x in sorted(I, key=prio):
+        if os.environ.get("ONLY") and not x["p"].startswith(os.environ["ONLY"]): continue
         if prio(x) > int(sys.argv[1] if len(sys.argv) > 1 else 9): continue
         lang = "vie+eng" if "Giáo trình" in x["p"] or re.search(r"[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]", x["p"].lower()) else "eng"
         for i, (w, h) in enumerate(sizes(f"{ROOT}/{x['p']}"), 1):

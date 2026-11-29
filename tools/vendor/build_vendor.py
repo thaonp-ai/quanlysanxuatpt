@@ -297,7 +297,7 @@ if os.path.exists(HDOCS):
 
 # ---------------- 4. Nước làm mát (Unit 33), danh mục do nlm/build_nlm.py tạo ----------------
 #     5. Raw-Pot-Fire (nước thô, sinh hoạt, cứu hỏa), danh mục do rpf/build_rpf.py tạo
-for sub in ("nlm", "rpf", "demi", "air", "nh3", "n2", "gt", "ww", "gtn"):
+for sub in ("nlm", "rpf", "demi", "air", "nh3", "n2", "gt", "ww", "gtn", "tank"):
     NDOCS = os.path.join(HERE, sub, "docs.json")
     if not os.path.exists(NDOCS):
         continue

@@ -332,6 +332,11 @@ async function ftSearch(env, origin, C, text, tagq, tagHits, k = 10) {
     if (ds) { ds.forEach((d) => (F.docFile.get(d) || []).forEach((fi) => boost.set(fi, 2))); break; }
   }
   for (const it of tagHits) for (const s of it.sheets || []) { const fi = F.sheetFile.get(s.dwg); if (fi != null) boost.set(fi, 1.5); }
+  const needles = [...new Set(tagq.flatMap((t) => {
+    const z = fold(t).replace(/[^a-z0-9]/g, "");
+    const m = fold(t).match(/(\d{3,})[a-z]?\b(?!.*\d{3,})/);
+    return [z, m && m[1].length >= 4 ? m[1] : null].filter(Boolean);
+  }))];
   const sc = new Map(), hit = new Map();
   const k1 = 1.2, b = 0.6;
   terms.forEach((t, i) => {
@@ -355,11 +360,20 @@ async function ftSearch(env, origin, C, text, tagq, tagHits, k = 10) {
   const scored = cand.map(([id, s]) => {
     const r = (store.get(Math.floor(id / F.CH)) || [])[id % F.CH];
     if (!r) return null;
-    return { id, s: s * (boost.get(r[0]) || (boost.size ? 0.5 : 1)), fi: r[0], pg: r[1], t: r[2] };
+    const bf = boost.get(r[0]);
+    // hỏi về tag: trang của file không gắn với tag phải nhắc tới tag (hoặc số tag), nếu không thì bỏ
+    if (!bf && needles.length) {
+      const z = fold(r[2] + " " + (F.f[r[0]].t || "")).replace(/[^a-z0-9]/g, "");
+      if (!needles.some((n) => z.includes(n))) return null;
+    }
+    return { id, s: s * (bf || (boost.size ? 0.5 : 1)), fi: r[0], pg: r[1], t: r[2] };
   }).filter(Boolean).sort((a, c) => c.s - a.s);
   const top = scored.length ? scored[0].s : 0;
   for (const h of scored) {
-    if (h.s < top * 0.4 || (perFile[h.fi] || 0) >= 3) continue;
+    // ≤3 trang mỗi tài liệu (sách gộp tính theo tài liệu tách), ≤6 trang mỗi file
+    const dk = h.fi + ":" + (F.f[h.fi].sh ? "" : ftDoc(C, F.f[h.fi], h.pg).p);
+    if (h.s < top * 0.4 || (perFile[dk] || 0) >= 3 || (perFile[h.fi] || 0) >= 6) continue;
+    perFile[dk] = (perFile[dk] || 0) + 1;
     perFile[h.fi] = (perFile[h.fi] || 0) + 1;
     out.push(h);
     if (out.length >= k) break;

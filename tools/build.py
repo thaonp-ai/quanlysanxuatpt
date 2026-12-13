@@ -578,6 +578,9 @@ def main():
         sys.path.insert(0, "/home/claude/work/valves")
         import apply_valves
         tags = {e["t"]: e for e in apply_valves.apply(sheets, list(tags.values()))}
+        # rà soát 13/12/2026: van điều khiển/an toàn soát bằng mắt + bảng tag cụm lọc 30-PK-3006 (PID-061)
+        import audit_fix
+        tags = {e["t"]: e for e in audit_fix.apply(sheets, list(tags.values()))}
     used = sorted({u for s in sheets for u in [s["unit"]] + s.get("also", [])})
     units = [{"code": u, "name": UNIT_NAMES.get(u, "Unit " + u)} for u in used]
     out = {"updated": sys.argv[1] if len(sys.argv) > 1 else "", "units": units, "sheets": sheets,

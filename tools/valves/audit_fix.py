@@ -12,6 +12,12 @@ Gọi sau apply_valves trong build.py (apply(sheets, tags) -> tags), hoặc ch�
 """
 import json, os, re, sys, collections
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+try:
+    from parse import EQUIP_NAME
+except Exception:  # chạy ngoài thư mục tools
+    EQUIP_NAME = {}
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DESC = {"XV": "Van on/off (XV)", "PSV": "Van an toàn", "PCV": "Van tự điều áp", "PV": "Van điều khiển áp suất",
         "LV": "Van điều khiển mức", "FV": "Van điều khiển lưu lượng", "TV": "Van điều khiển nhiệt độ",
@@ -48,6 +54,11 @@ def matrix61():
     return [["PID-061"] + o for o in out]
 
 
+# mô tả cho loại thiết bị chưa có trong parse.EQUIP_NAME (hoặc tên riêng theo mã gốc)
+EQDESC = {"ME": "Motor quạt", "MK": "Motor máy nén", "MF": "Motor quạt", "MZ": "Motor máy khuấy/trộn", "LA": "Cần xuất/nhập (loading arm)",
+          "J": "Ejector", "DS": "Thiết bị", "30-DR-5001": "Máy sấy khí", "30-DR-5002": "Máy sấy khí", "30-E-3001": "Thiết bị trao đổi nhiệt dạng tấm"}
+
+
 def apply(sheets, tags):
     sidx = {s["id"]: i for i, s in enumerate(sheets)}
     by = {}
@@ -57,6 +68,29 @@ def apply(sheets, tags):
             by.setdefault(n, t)
     stat = collections.Counter()
     adds = [a + [0] for a in json.load(open(os.path.join(HERE, "bubadd.json")))] + [a + [1] for a in matrix61()]
+    # 4. đường ống/thiết bị soát lại (tagadd.json: [sheet, x, y, w, h, tag, grid]) — grid 1 = ô bảng (thay vị trí cũ trên tờ)
+    ta = os.path.join(HERE, "tagadd.json")
+    if os.path.exists(ta):
+        adds += json.load(open(ta))
+    # 5. đổi tên tag đọc sai (tagrename.json: {tên cũ: tên đúng}); tên cũ giữ ở "a"
+    tr = os.path.join(HERE, "tagrename.json")
+    if os.path.exists(tr):
+        for old, new in json.load(open(tr)).items():
+            t = by.get(old)
+            if not t or old == new:
+                continue
+            if new in by and by[new] is not t:  # trùng tag đã có: gộp vị trí
+                by[new]["o"] += [o for o in t["o"] if o not in by[new]["o"]]
+                tags.remove(t)
+            else:
+                t["t"] = new
+                al = t.get("a") or []
+                t["a"] = ([al] if isinstance(al, str) else al) + [old]
+                by[new] = t
+                if t["k"] == "line":
+                    t["s"] = new.split('"-')[1].split("-")[0]
+                    t["d"] = f"Dịch vụ {t['s']}"
+            stat["đổi tên"] += 1
     for sid, x, y, w, h, tag, grid in adds:
         if sid not in sidx:
             continue
@@ -64,8 +98,16 @@ def apply(sheets, tags):
         pos = [si, x, y, w, h]
         t = by.get(tag)
         if t is None:
-            code = tag.split("-")[1]
-            t = {"t": tag, "k": "valve", "s": code, "d": DESC.get(code, "Van"), "o": [pos]}
+            if '"-' in tag or re.match(r"^\d+(-\d/\d)?\"", tag):
+                sv = tag.split('"-')[1].split("-")[0]
+                t = {"t": tag, "k": "line", "s": sv, "d": f"Dịch vụ {sv}", "o": [pos]}
+            elif re.match(r"^\d\d-[A-Z]+-\d{4}", tag) and tag.split("-")[1] not in DESC:
+                ty = tag.split("-")[1]
+                d = EQDESC.get(tag.split("/")[0][:-1] if tag.split("/")[0][-1].isalpha() else tag.split("/")[0]) or EQDESC.get(ty) or EQUIP_NAME.get(ty, "Thiết bị")
+                t = {"t": tag, "k": "equipment", "s": ty, "d": d, "o": [pos]}
+            else:
+                code = tag.split("-")[1]
+                t = {"t": tag, "k": "valve", "s": code, "d": DESC.get(code, "Van"), "o": [pos]}
             tags.append(t)
             by[tag] = t
             stat["tag mới"] += 1
